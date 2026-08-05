@@ -261,3 +261,24 @@ func TestBusyMarkerRoundTrip(t *testing.T) {
 		t.Fatalf("clearing an absent marker: %v", err)
 	}
 }
+
+func TestSessionStartCanClearAStaleBusyMarker(t *testing.T) {
+	// A session killed mid-turn leaves the marker set. Nothing else
+	// removes it, so without a clear at SessionStart a resumed session
+	// would suppress every warning for the rest of its life and say
+	// nothing about why.
+	isolate(t)
+	d, _ := Open("crashed-mid-turn")
+	if err := d.SetBusy(time.Now().Add(-2 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, busy := d.Busy(); !busy {
+		t.Fatal("setup: marker should be set")
+	}
+	if err := d.ClearBusy(); err != nil {
+		t.Fatal(err)
+	}
+	if _, busy := d.Busy(); busy {
+		t.Fatal("a stale marker survived the clear")
+	}
+}

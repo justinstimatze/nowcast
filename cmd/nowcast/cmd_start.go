@@ -66,6 +66,13 @@ func cmdStart(args []string) {
 	// A recorded-but-dead watcher would otherwise sit here forever.
 	_ = dir.ClearWatcher()
 
+	// A session that died mid-turn leaves its busy marker behind, and a
+	// marker nobody clears suppresses every later warning in silence —
+	// the exact failure mode this tool exists to catch. SessionStart is
+	// the one moment no turn can be in flight, so it is where a stale
+	// marker gets dropped.
+	_ = dir.ClearBusy()
+
 	// Start the session's clock now. Without this, a session that is
 	// resumed and then left alone has no activity marker at all, and the
 	// watcher has nothing to measure from.
