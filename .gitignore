@@ -1,0 +1,26 @@
+# binaries
+/nowcast
+/dist/
+
+# test artifacts
+*.test
+*.out
+*.prof
+coverage.*
+
+# defn state (code graph + Dolt server)
+/.defn/
+
+# OS
+.DS_Store
+
+# Local secrets
+.env
+.env.local
+*.key
+
+# Per-project Claude Code state
+/.claude/
+
+# nowcast's own project-local config, if one is created here
+/.nowcast.json

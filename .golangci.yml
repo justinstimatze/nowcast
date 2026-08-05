@@ -1,0 +1,64 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
+linters:
+  default: none
+  enable:
+    # Defaults
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+
+    # Style
+    - misspell
+
+    # Bugs
+    - bodyclose
+    - durationcheck
+    - nilerr
+
+    # Security. Carries more weight here than in most of these projects:
+    # nowcast execs a program named in a project-local config file and
+    # signals PIDs read off disk. Both are documented in SECURITY.md, and
+    # a linter watching them beats a doc claim.
+    - gosec
+  settings:
+    errcheck:
+      exclude-functions:
+        # Best-effort cleanup, and hook output that must fail soft: a
+        # failed write to stderr can never be allowed to become an error
+        # path that breaks a Claude Code turn.
+        - (*os.File).Close
+        - os.Remove
+        - fmt.Fprintln
+        - fmt.Fprintf
+        - fmt.Fprint
+    gosec:
+      excludes:
+        - G104 # unhandled errors — errcheck owns this, with the exclusions above
+        - G115 # uintptr->int on f.Fd(); the only way to call syscall.Flock
+        - G204 # subprocess with variable args — the notifier IS user-configured
+        #        by design, exec'd as argv with no shell. Trust boundary is
+        #        stated outright in SECURITY.md.
+        - G304 # file inclusion via variable — every path is built from the
+        #        state dir or a fixed filename in the config search chain,
+        #        never taken verbatim from input
+        - G703 # path traversal via taint — the settings.json backup path is
+        #        the settings path plus a timestamp suffix, and the settings
+        #        path is derived from $HOME or cwd, not from any payload
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - staticcheck
+          - gosec
