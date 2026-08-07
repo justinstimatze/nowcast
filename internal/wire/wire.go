@@ -89,6 +89,19 @@ var usageKey = []byte(`"usage"`)
 // block-per-message ratio happened to be — which is the mistake that
 // makes a first pass over this data read 3x high.
 func Tail(path string, n int) ([]Obs, error) {
+	data, err := readTail(path)
+	if err != nil {
+		return nil, err
+	}
+	out := parse(data)
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return out, nil
+}
+
+// readTail returns the last tailBytes of path, trimmed to whole lines.
+func readTail(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -99,10 +112,9 @@ func Tail(path string, n int) ([]Obs, error) {
 	if err != nil {
 		return nil, err
 	}
-	size := info.Size()
 	start := int64(0)
-	if size > tailBytes {
-		start = size - tailBytes
+	if info.Size() > tailBytes {
+		start = info.Size() - tailBytes
 	}
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return nil, err
@@ -118,7 +130,13 @@ func Tail(path string, n int) ([]Obs, error) {
 			data = data[i+1:]
 		}
 	}
+	return data, nil
+}
 
+// parse folds lines into one Obs per request, oldest first. A line that does
+// not parse is skipped rather than fatal: a transcript is being appended to
+// while this reads it, and one torn line must not cost the whole window.
+func parse(data []byte) []Obs {
 	var out []Obs
 	seen := make(map[string]struct{})
 	for _, line := range bytes.Split(data, []byte("\n")) {
@@ -126,46 +144,52 @@ func Tail(path string, n int) ([]Obs, error) {
 			continue
 		}
 		var r record
-		if err := json.Unmarshal(line, &r); err != nil {
+		if json.Unmarshal(line, &r) != nil {
 			continue
 		}
-		u := r.Message.Usage
-		if u.CacheRead == 0 && u.CacheWrite == 0 {
+		o, ok := obsOf(r)
+		if !ok {
 			continue
 		}
-		id := r.RequestID
-		if id == "" {
-			id = r.UUID
-		}
-		if _, dup := seen[id]; dup {
+		if _, dup := seen[o.RequestID]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
+		seen[o.RequestID] = struct{}{}
+		out = append(out, o)
+	}
+	return out
+}
 
-		at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
-		if err != nil {
-			continue
-		}
-		tier := TierUnknown
-		switch {
-		case u.Creation.H1 > 0:
-			tier = Tier1h
-		case u.Creation.M5 > 0:
-			tier = Tier5m
-		}
-		out = append(out, Obs{
-			RequestID: id,
-			At:        at,
-			Model:     r.Message.Model,
-			Read:      u.CacheRead,
-			Write:     u.CacheWrite,
-			Tier:      tier,
-		})
+// obsOf converts one parsed record, reporting false for records that carry
+// no cache activity or no usable timestamp.
+func obsOf(r record) (Obs, bool) {
+	u := r.Message.Usage
+	if u.CacheRead == 0 && u.CacheWrite == 0 {
+		return Obs{}, false
 	}
-	if len(out) > n {
-		out = out[len(out)-n:]
+	at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
+	if err != nil {
+		return Obs{}, false
 	}
-	return out, nil
+	id := r.RequestID
+	if id == "" {
+		id = r.UUID
+	}
+	tier := TierUnknown
+	switch {
+	case u.Creation.H1 > 0:
+		tier = Tier1h
+	case u.Creation.M5 > 0:
+		tier = Tier5m
+	}
+	return Obs{
+		RequestID: id,
+		At:        at,
+		Model:     r.Message.Model,
+		Read:      u.CacheRead,
+		Write:     u.CacheWrite,
+		Tier:      tier,
+	}, true
 }
 
 // LatestTier reports the tier of the most recent request that wrote to
