@@ -66,6 +66,11 @@ func cmdStart(args []string) {
 	// A recorded-but-dead watcher would otherwise sit here forever.
 	_ = dir.ClearWatcher()
 
+	// Record where the transcript is before the watcher spawns, so its very
+	// first poll can already read the tier rather than spending one TTL on
+	// the configured guess.
+	_ = dir.SetTranscript(in.TranscriptPath)
+
 	// A session that died mid-turn leaves its busy marker behind, and a
 	// marker nobody clears suppresses every later warning in silence —
 	// the exact failure mode this tool exists to catch. SessionStart is

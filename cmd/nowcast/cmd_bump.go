@@ -38,6 +38,7 @@ func cmdBusy() {
 	if err != nil {
 		return
 	}
+	_ = dir.SetTranscript(in.TranscriptPath)
 	_ = dir.SetBusy(time.Now())
 	_ = dir.Bump(time.Now())
 }

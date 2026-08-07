@@ -52,10 +52,30 @@ func (w Watcher) Handle() procs.Handle {
 }
 
 const (
-	activityFile = "activity"
-	watcherFile  = "watcher.json"
-	busyFile     = "busy"
+	activityFile   = "activity"
+	watcherFile    = "watcher.json"
+	busyFile       = "busy"
+	transcriptFile = "transcript"
 )
+
+// SetTranscript records where this session's transcript lives, so a watcher
+// spawned before the path was known can pick it up later.
+func (d Dir) SetTranscript(path string) error {
+	if path == "" {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(d.Path, transcriptFile), []byte(path), 0o600)
+}
+
+// Transcript returns the recorded transcript path. ok is false when none has
+// been recorded, which leaves the caller on its configured TTL.
+func (d Dir) Transcript() (string, bool) {
+	data, err := os.ReadFile(filepath.Join(d.Path, transcriptFile))
+	if err != nil || len(data) == 0 {
+		return "", false
+	}
+	return string(data), true
+}
 
 // Root is the state directory holding every session, honouring
 // XDG_STATE_HOME. State lives here rather than in the project because it
@@ -317,6 +337,11 @@ type HookInput struct {
 	SessionID string `json:"session_id"`
 	CWD       string `json:"cwd"`
 	Event     string `json:"hook_event_name"`
+
+	// TranscriptPath is the session's JSONL. Claude Code supplies it on
+	// every hook, and it is the only way to learn which cache tier this
+	// session is actually getting rather than which one the config guesses.
+	TranscriptPath string `json:"transcript_path"`
 }
 
 // ReadHookInput parses a hook payload, capped so a malformed or hostile

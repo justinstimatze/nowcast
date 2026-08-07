@@ -86,7 +86,12 @@ func cmdStatus(args []string) {
 		if n := len(cfg.Sources); n > 0 {
 			src = cfg.Sources[n-1]
 		}
-		fmt.Printf("config: ttl %ds, lead %ds, poll %ds -> warn after %s idle (%s)\n",
+		// Say "fallback", because it is one. A running watcher reads the
+		// tier the API is actually granting and warns against that; this
+		// line only describes what happens before the first cache write is
+		// seen. Printing it as though it were the operative number is how
+		// this tool spent two days warning at 2m45s on hour-long sessions.
+		fmt.Printf("config: ttl %ds, lead %ds, poll %ds -> warn after %s idle (%s, fallback until the tier is measured)\n",
 			cfg.TTL, cfg.Lead, cfg.Poll,
 			session.Short(time.Duration(cfg.WarnAt())*time.Second), src)
 		if !cfg.Enabled {

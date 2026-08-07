@@ -13,6 +13,7 @@ import (
 	"github.com/justinstimatze/nowcast/internal/notify"
 	"github.com/justinstimatze/nowcast/internal/procs"
 	"github.com/justinstimatze/nowcast/internal/session"
+	"github.com/justinstimatze/nowcast/internal/wire"
 )
 
 // maxLifetime is a backstop against a watcher whose anchor process
@@ -75,9 +76,19 @@ func cmdWatch(args []string) {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 
-	warnAt := time.Duration(cfg.WarnAt()) * time.Second
 	poll := time.Duration(cfg.Poll) * time.Second
 	deadline := time.Now().Add(maxLifetime)
+
+	// observed is the TTL read off the wire, and it outranks the config.
+	// ttlSeconds is a belief the user typed months ago; the tier a session
+	// is actually granted changes across resume boundaries within one
+	// conversation, so no default can be right for long. Zero until the
+	// first cache write is seen, which is when the config stands in.
+	observed := 0
+	// lastSeen is the newest request already accounted for. It is a
+	// timestamp rather than a request id because ids carry no order, so
+	// comparing them would silently skip or double-count entries.
+	var lastSeen time.Time
 
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
@@ -103,6 +114,32 @@ func cmdWatch(args []string) {
 		if !procs.Alive(anchor) {
 			return
 		}
+
+		// Read what the API actually did since the last poll: which tier is
+		// live, and whether the prefix survived. Both come from a file
+		// Claude Code is already writing, so this costs a tail read.
+		if path, ok := dir.Transcript(); ok {
+			if obs, err := wire.Tail(path, 8); err == nil && len(obs) > 0 {
+				if t := wire.LatestTier(obs); t != wire.TierUnknown {
+					observed = int(t.TTL().Seconds())
+				}
+				lastSeen = recordRewrites(obs, lastSeen, rec.Label(), dir.ID)
+			}
+		}
+		ttl := cfg.TTL
+		if observed > 0 {
+			ttl = observed
+		}
+		warnAt := time.Duration(ttl-cfg.Lead-cfg.Poll) * time.Second
+
+		// Keep the on-disk record matching what this watcher is actually
+		// doing, so `status` reports the live threshold rather than the one
+		// that was true at spawn.
+		if rec.TTL != ttl {
+			rec.TTL = ttl
+			rec.WarnAt = ttl - cfg.Lead - cfg.Poll
+			_ = dir.WriteWatcher(rec)
+		}
 		if time.Now().After(deadline) {
 			return
 		}
@@ -113,14 +150,14 @@ func cmdWatch(args []string) {
 		// requests either — but a deadline nobody can meet is noise.
 		if since, busy := dir.Busy(); busy {
 			blocked := time.Since(since)
-			if blocked > time.Duration(cfg.TTL)*time.Second && !since.Equal(blockedFor) {
+			if blocked > time.Duration(ttl)*time.Second && !since.Equal(blockedFor) {
 				blockedFor = since
 				// Not a notification. The cost is already sunk by the
 				// time anyone could read it; what makes it worth
 				// recording is the pattern across many turns, which is
 				// what tells you an operation wants backgrounding.
 				hook.Logf("watch", "turn blocked %s, past the %ds ttl — cache rewrite on the next request (%s)",
-					session.Short(blocked), cfg.TTL, rec.Label())
+					session.Short(blocked), ttl, rec.Label())
 			}
 			continue
 		}
@@ -144,7 +181,7 @@ func cmdWatch(args []string) {
 		}
 		warnedFor = last
 
-		remaining := time.Duration(cfg.TTL)*time.Second - idle
+		remaining := time.Duration(ttl)*time.Second - idle
 		if remaining < 0 {
 			remaining = 0
 		}
@@ -160,7 +197,51 @@ func cmdWatch(args []string) {
 				fmt.Fprintf(os.Stderr, "%s\n", err)
 			}
 		} else {
-			hook.Logf("watch", "warned %s after %s idle (ttl %ds)", rec.Label(), session.Short(idle), cfg.TTL)
+			source := "configured"
+			if observed > 0 {
+				source = "measured"
+			}
+			hook.Logf("watch", "warned %s after %s idle (ttl %ds, %s)",
+				rec.Label(), session.Short(idle), ttl, source)
 		}
 	}
+}
+
+// recordRewrites appends a ledger entry for each cache rewrite in obs that
+// has not been recorded yet, and returns the newest request id seen.
+//
+// The two kinds are kept apart because they have different fixes and only
+// one of them is the user's. A lapse is idleness and a warning can prevent
+// it. An invalidation happened while the entry was still live — a known
+// Claude Code defect at the time of writing — and no timer helps, so it is
+// recorded for the pattern rather than raised as an alarm nobody can act on.
+func recordRewrites(obs []wire.Obs, lastSeen time.Time, label, sessionID string) time.Time {
+	for i := 1; i < len(obs); i++ {
+		prev, cur := obs[i-1], obs[i]
+		if !cur.At.After(lastSeen) {
+			continue
+		}
+		kind := wire.Classify(prev, cur)
+		if kind == wire.Hit {
+			continue
+		}
+		ttl := prev.Tier.TTL()
+		hook.AppendLedger(hook.LedgerEntry{
+			At:         cur.At,
+			Session:    sessionID,
+			Label:      label,
+			Model:      cur.Model,
+			Kind:       string(kind),
+			Tier:       string(prev.Tier),
+			TTLSeconds: int(ttl.Seconds()),
+			GapSeconds: int(cur.At.Sub(prev.At).Seconds()),
+			LostTokens: prev.Prefix(),
+			Rewrote:    cur.Write,
+			ExcessUSD:  wire.ExcessUSD(cur),
+		})
+	}
+	if n := len(obs); n > 0 && obs[n-1].At.After(lastSeen) {
+		return obs[n-1].At
+	}
+	return lastSeen
 }
